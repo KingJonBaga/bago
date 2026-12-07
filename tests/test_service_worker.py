@@ -103,6 +103,37 @@ class TestServiceWorkerFile(unittest.TestCase):
                     f"JS file '{js_file}' is missing from urlsToCache in sw.js",
                 )
 
+    def _cache_list(self):
+        block = re.search(r"const\s+urlsToCache\s*=\s*\[(.*?)\];", self.sw_text, re.S)
+        self.assertIsNotNone(block, "urlsToCache list not found in sw.js")
+        return re.findall(r"'(/[^']*)'", block.group(1))
+
+    def test_every_listed_file_exists(self):
+        """One missing file makes cache.addAll fail, and then the service worker never installs."""
+        for path in self._cache_list():
+            if path == "/":
+                continue
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path.lstrip("/")).is_file(), f"{path} is listed in sw.js but does not exist")
+
+    def test_every_file_the_page_loads_is_listed(self):
+        """Every stylesheet and script that index.html loads is saved for offline use."""
+        index_text = (ROOT / "index.html").read_text(encoding="utf-8")
+        loaded = re.findall(r'(?:href|src)="((?:css|js)/[^"]+)"', index_text)
+        listed = set(self._cache_list())
+        for path in loaded:
+            with self.subTest(path=path):
+                self.assertIn("/" + path, listed, f"index.html loads {path} but sw.js does not list it")
+
+    def test_fetch_tries_the_network_before_the_saved_copy(self):
+        """Network first: after an update, the browser must get the new files, not an old saved copy."""
+        fetch_handler = self.sw_text[self.sw_text.index("addEventListener('fetch'"):]
+        self.assertLess(
+            fetch_handler.index("fetch(request)"),
+            fetch_handler.index("caches.match(request)"),
+            "the fetch handler should try the network before the saved copy",
+        )
+
     def test_skip_waiting_called(self):
         """skipWaiting() ensures the new SW activates without a second reload."""
         self.assertIn("skipWaiting()", self.sw_text, "self.skipWaiting() not found in sw.js")
